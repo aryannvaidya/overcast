@@ -40,10 +40,9 @@ export const fetchWithTimeout = async (url: string, options: any = {}, timeout =
 };
 
 const safeFetch = async (url: string) => {
-  // 1. Try direct client-side fetch first (works perfectly in client browser if no strict CSP or blocks exist)
+  // 1. Try direct client-side fetch first (8s timeout + 1 retry so waking mobile radios don't silently fail)
   try {
-    console.log(`[Direct] Fetching: ${url}`);
-    const response = await fetchWithTimeout(url, {}, 2000, 0);
+    const response = await fetchWithTimeout(url, { cache: 'no-store' }, 8000, 1);
     if (response.ok) {
       const data = await response.json();
       if (data && !data.error) {
@@ -59,8 +58,7 @@ const safeFetch = async (url: string) => {
   if (url.startsWith("https://api.open-meteo.com")) {
     const altUrl = url.replace("https://api.open-meteo.com", "https://open-meteo.com");
     try {
-      console.log(`[Direct-Alternative] Fetching: ${altUrl}`);
-      const response = await fetchWithTimeout(altUrl, {}, 2000, 0);
+      const response = await fetchWithTimeout(altUrl, { cache: 'no-store' }, 6000, 0);
       if (response.ok) {
         const data = await response.json();
         if (data && !data.error) {
@@ -89,8 +87,7 @@ const safeFetch = async (url: string) => {
 
     if (proxyUrl) {
       try {
-        console.log(`[Proxy-Fallback] Fetching via server: ${proxyUrl}`);
-        const response = await fetchWithTimeout(proxyUrl, {}, 3500, 0);
+        const response = await fetchWithTimeout(proxyUrl, { cache: 'no-store' }, 8000, 1);
         if (response.ok) {
           const data = await response.json();
           if (data && !data.error) {
@@ -108,8 +105,7 @@ const safeFetch = async (url: string) => {
   if (url.startsWith("https://")) {
     const httpUrl = url.replace("https://", "http://");
     try {
-      console.log(`[Direct-HTTP Fallback] Trying HTTP fallback: ${httpUrl}`);
-      const response = await fetchWithTimeout(httpUrl, {}, 2000, 0);
+      const response = await fetchWithTimeout(httpUrl, { cache: 'no-store' }, 5000, 0);
       if (response.ok) {
         const data = await response.json();
         if (data && !data.error) {

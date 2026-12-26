@@ -1,4 +1,4 @@
-const CACHE = "nimbus-v1";
+const CACHE = "overcast-v2";
 const ASSETS = [
   "/",
   "/index.html",
@@ -62,21 +62,30 @@ const ASSETS = [
 self.addEventListener("install", e => {
   e.waitUntil(
     caches.open(CACHE)
-      .then(c => c.addAll(ASSETS))
+      .then(cache => Promise.allSettled(ASSETS.map(url => cache.add(url))))
       .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener("activate", e => {
   e.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(
-        keys.filter(k => k !== CACHE)
-            .map(k => caches.delete(k))
-      )
-    ).then(() => self.clients.claim())
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
+
+function networkFirst(request, cacheKey) {
+  return fetch(request, { cache: "no-store" })
+    .then(networkResponse => {
+      if (networkResponse && networkResponse.ok) {
+        const clone = networkResponse.clone();
+        caches.open(CACHE).then(cache => cache.put(cacheKey || request, clone));
+      }
+      return networkResponse;
+    })
+    .catch(() => caches.match(cacheKey || request));
+}
 
 function staleWhileRevalidate(request) {
   return caches.open(CACHE).then(cache => {
@@ -86,9 +95,7 @@ function staleWhileRevalidate(request) {
           cache.put(request, networkResponse.clone());
         }
         return networkResponse;
-      }).catch(err => {
-        // Quiet failure for background update
-      });
+      }).catch(() => {});
       return cachedResponse || fetchPromise;
     });
   });
@@ -99,75 +106,55 @@ self.addEventListener("fetch", e => {
 
   const url = new URL(e.request.url);
 
-  // API calls — network first, cache fallback
+  // Weather / AQI / Geocoding / API calls — always network-first with no-store so forecasts never stay stale
   if (
     url.hostname.includes("open-meteo.com") ||
     url.hostname.includes("waqi.info") ||
     url.hostname.includes("geocoding-api.open-meteo.com") ||
+    url.hostname.includes("nominatim.openstreetmap.org") ||
     url.pathname.startsWith("/api/")
   ) {
-    e.respondWith(
-      fetch(e.request)
-        .then(res => {
-          if (res.ok) {
-            const clone = res.clone();
-            caches.open(CACHE)
-              .then(c => c.put(e.request, clone));
-          }
-          return res;
-        })
-        .catch(() => caches.match(e.request))
-    );
+    e.respondWith(networkFirst(e.request));
     return;
   }
 
-  // Check if it's navigation mode -> serve index.html stale-while-revalidate
-  const isNavigation = e.request.mode === "navigate" || 
-                       (e.request.headers.get("accept") && 
-                        e.request.headers.get("accept").includes("text/html"));
+  // Navigation requests — network-first so app updates are received immediately without clearing data
+  const isNavigation =
+    e.request.mode === "navigate" ||
+    (e.request.headers.get("accept") && e.request.headers.get("accept").includes("text/html"));
 
   if (isNavigation) {
-    e.respondWith(staleWhileRevalidate("/index.html"));
+    e.respondWith(networkFirst(e.request, "/index.html"));
     return;
   }
 
-  // App shell / Local asset / Fonts -> stale-while-revalidate
+  // Local static assets & fonts — stale-while-revalidate
   const isLocalAsset = url.origin === location.origin;
-  const isFont = url.hostname.includes("fonts.googleapis.com") || url.hostname.includes("fonts.gstatic.com");
+  const isFont =
+    url.hostname.includes("fonts.googleapis.com") ||
+    url.hostname.includes("fonts.gstatic.com");
 
   if (isLocalAsset || isFont) {
     e.respondWith(staleWhileRevalidate(e.request));
     return;
   }
 
-  // Fallback default
   e.respondWith(
-    caches.match(e.request)
-      .then(cached => cached || fetch(e.request))
+    caches.match(e.request).then(cached => cached || fetch(e.request))
   );
 });
 
-// Service Worker pre-fetching strategy for next/previous cities in the swipe sequence
 self.addEventListener("message", e => {
   if (e.data && e.data.type === "PREFETCH_WEATHER") {
     const urls = e.data.urls || [];
     urls.forEach(url => {
-      caches.open(CACHE).then(cache => {
-        cache.match(url).then(cachedResponse => {
-          // If not cached, fetch it from network and store in cache
-          if (!cachedResponse) {
-            console.log("[SW] Pre-fetching adjacent city resource:", url);
-            fetch(url).then(res => {
-              if (res.ok) {
-                cache.put(url, res);
-              }
-            }).catch(err => {
-              console.warn("[SW] SW Pre-fetch failed for URL:", url, err);
-            });
+      fetch(url, { cache: "no-store" })
+        .then(res => {
+          if (res.ok) {
+            caches.open(CACHE).then(cache => cache.put(url, res));
           }
-        });
-      });
+        })
+        .catch(() => {});
     });
   }
 });
-
