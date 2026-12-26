@@ -1,5 +1,4 @@
-@import url('https://fonts.cdnfonts.com/css/google-sans');
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@200;300;400;500;600&display=swap');
+/* Lightweight CSS font loading — avoids blocking window.onload on slow third-party font CDNs */
 @import "tailwindcss";
 
 /* ============================================
@@ -245,14 +244,14 @@ body::-webkit-scrollbar,
   background-color: var(--bg-primary) !important;
 }
 
-/* Soft sage-green glow shadows for physical cards of the grid */
+/* Soft sage-green glow shadows for physical cards of the grid (GPU-friendly blur) */
 [data-theme="light"] .bg-app-surface,
 [data-theme="light"] [class*="bg-app-surface"] {
   background-color: var(--surface-color) !important;
   border: 0.5px solid var(--border-color) !important;
-  box-shadow: 0 10px 30px -5px var(--shadow-color), 0 1px 3px rgba(0, 0, 0, 0.01) !important;
-  backdrop-filter: blur(11px) !important;
-  -webkit-backdrop-filter: blur(11px) !important;
+  box-shadow: 0 8px 24px -5px var(--shadow-color), 0 1px 3px rgba(0, 0, 0, 0.01) !important;
+  backdrop-filter: blur(8px) !important;
+  -webkit-backdrop-filter: blur(8px) !important;
 }
 
 /* Dynamically override emerald/green colors in light theme with selected theme color */
@@ -318,13 +317,11 @@ body::-webkit-scrollbar,
   color: rgba(var(--text-primary-rgb), 0.15) !important;
 }
 
-/* Hardcoded card / section backgrounds to matching high glass opacity values */
+/* Hardcoded card / section backgrounds — no nested backdrop-filter inside panels to prevent animation stutter */
 [data-theme="light"] .bg-white\/\[0\.04\] {
-  background-color: var(--surface-color) !important; /* Elegant semi-white frosted glassmorphic cards matching sources page */
+  background-color: var(--surface-color) !important;
   border: 0.5px solid var(--border-color) !important;
-  backdrop-filter: blur(16px) !important;
-  -webkit-backdrop-filter: blur(16px) !important;
-  box-shadow: 0 4px 18px var(--shadow-color) !important;
+  box-shadow: 0 4px 14px var(--shadow-color) !important;
 }
 [data-theme="light"] .bg-white\/10 {
   background-color: rgba(var(--text-primary-rgb), 0.05) !important;
@@ -396,15 +393,15 @@ body::-webkit-scrollbar,
   background-color: #000000 !important;
 }
 
-/* Overlays & Panels transitions (blur, light background contrast) */
+/* Overlays & Panels — solid background without full-screen blur(48px) so slide animations stay at 120fps */
 [data-theme="light"] [class*="panel"],
 [data-theme="light"] [id$="-page"],
 [data-theme="light"] [class$="-page"],
 [data-theme="light"] .settings-panel,
 [data-theme="light"] .add-city-panel {
-  background-color: rgba(var(--bg-primary-rgb), 0.94) !important; /* Perfect match with the primary background */
-  backdrop-filter: blur(48px) !important;
-  -webkit-backdrop-filter: blur(48px) !important;
+  background-color: var(--bg-primary) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 [data-theme="light"] .fixed.inset-0.bg-black\/60 {
   background-color: rgba(var(--bg-primary-rgb), 0.72) !important;
@@ -464,15 +461,12 @@ input, textarea, [contenteditable="true"] {
   user-select: text;
 }
 
-/* GPU accelerate ALL animated elements */
+/* Lightweight GPU hints without forcing expensive global will-change layers on 4GB RAM devices */
 .weather-card,
 .sun-arc,
 .compass,
 .wind-arrow,
 .aqi-bar {
-  -webkit-transform: translateZ(0);
-  transform: translateZ(0);
-  will-change: transform;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
@@ -782,7 +776,18 @@ select,
   transform: translateZ(0) !important;
 }
 
-/* CSS for reduced mode */
+/* Reduced-animations / low-RAM / battery-saver mode: disable expensive GPU blurs & drop-shadows */
+.reduced-animations .bg-app-surface,
+.reduced-animations [class*="bg-app-surface"],
+.reduced-animations [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.reduced-animations .main-weather-svg-icon {
+  filter: none !important;
+}
+
 .reduced-animations [class*="particle"]:nth-child(2n) {
   display: none !important;
 }

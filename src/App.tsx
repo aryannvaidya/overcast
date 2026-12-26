@@ -169,39 +169,18 @@ const enableAnimations = () => {
 const disableAllAnimations = killAnimations;
 const enableAllAnimations = enableAnimations;
 
-// Step 4: Throttled rAF loop for lightweight animation coordination
-if (typeof window !== 'undefined') {
-  let lastFrame = 0;
-  const FPS_LIMIT = 30;
-  const FRAME_MIN_TIME = 1000 / FPS_LIMIT;
-
-  const updateParticles = () => {
-    // Coordinate/sync particles at 30fps
-  };
-
-  const updateWeatherFX = () => {
-    // Coordinate/sync weatherFX at 30fps
-  };
-
-  const animationLoop = (timestamp: number) => {
-    if (timestamp - lastFrame < FRAME_MIN_TIME) {
-      requestAnimationFrame(animationLoop);
-      return;
-    }
-    lastFrame = timestamp;
-
-    updateParticles();
-    updateWeatherFX();
-
-    requestAnimationFrame(animationLoop);
-  };
-
-  requestAnimationFrame(animationLoop);
-}
-
-// Step 6: Power savings / reduced motion animation check
+// Power savings / low-RAM / reduced motion check (auto-reduces GPU blur/effects on <=4GB RAM or older devices)
 if (typeof window !== 'undefined') {
   const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const deviceMemory = (navigator as any).deviceMemory;
+  const hardwareConcurrency = navigator.hardwareConcurrency;
+  const isLowEndDevice =
+    (typeof deviceMemory === 'number' && deviceMemory <= 4) ||
+    (typeof hardwareConcurrency === 'number' && hardwareConcurrency <= 4);
+
+  if (prefersReducedMotion || isLowEndDevice) {
+    document.body.classList.add("reduced-animations");
+  }
 
   const checkBattery = async () => {
     const nav = navigator as any;
@@ -214,13 +193,8 @@ if (typeof window !== 'undefined') {
     }
   };
 
-  const shouldReduceAnimations = async () => {
-    const lowBattery = await checkBattery();
-    return prefersReducedMotion || lowBattery;
-  };
-
-  shouldReduceAnimations().then(reduce => {
-    if (reduce) {
+  checkBattery().then(lowBattery => {
+    if (lowBattery) {
       document.body.classList.add("reduced-animations");
     }
   }).catch(() => {});
@@ -316,23 +290,20 @@ const AnimatedWeatherLoader = () => {
 
 const slideHorizontalVariants = {
   initial: { 
-    x: "100%",
-    opacity: 0
+    x: "100%"
   },
   animate: { 
     x: 0,
-    opacity: 1,
     transition: {
-      duration: 0.35,
-      ease: [0.25, 0.46, 0.45, 0.94]
+      duration: 0.24,
+      ease: [0.22, 1, 0.36, 1]
     }
   },
   exit: { 
     x: "100%",
-    opacity: 0,
     transition: {
-      duration: 0.35,
-      ease: [0.25, 0.46, 0.45, 0.94]
+      duration: 0.22,
+      ease: [0.22, 1, 0.36, 1]
     }
   }
 };
@@ -478,14 +449,8 @@ export default function App() {
     stateRef.current = state;
   }, [state]);
 
-  const [isAppLoaded, setIsAppLoaded] = useState(false);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setIsAppLoaded(true);
-    }, 1500);
-    return () => clearTimeout(timer);
-  }, []);
+  // Start immediately on first frame (eliminates artificial 1.5s startup delay)
+  const [isAppLoaded, setIsAppLoaded] = useState(true);
 
   const refreshAQIForIndex = async (index: number) => {
     const locations = stateRef.current.locations;
@@ -1365,15 +1330,14 @@ export default function App() {
 
     initialRefresh();
 
-    // 2. Continuous background refresh every 5 minutes
+    // 2. Continuous background refresh every 5 minutes (forceRefresh: true so fresh data is always fetched)
     const intervalId = setInterval(async () => {
-      if (!navigator.onLine) return;
+      if (!navigator.onLine || document.visibilityState !== 'visible') return;
       console.log("Background weather refresh firing...");
       const locations = stateRef.current.locations;
       if (locations.length > 0) {
         try {
-          // Silent background refresh (no loader since forceRefresh is false)
-          await loadWeatherBatch(locations, 0, false);
+          await loadWeatherBatch(locations, 0, true);
         } catch (e) {
           console.warn("Background weather refresh failed:", e);
         }
@@ -1446,25 +1410,43 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        if (LocationState.hasLocation) {
-          const age = Date.now() - (LocationState.lastUpdated || 0);
-          // If older than 5 minutes — check location if permission is granted
-          if (age > 5 * 60 * 1000) {
-            isLocationPermissionOn().then(isGranted => {
-              if (isGranted) {
-                fetchCurrentLocation(true).catch(e => console.warn("fetchCurrentLocation failed on visibility change:", e));
-              }
-            }).catch(e => console.warn("isLocationPermissionOn check failed on visibility change:", e));
-          }
+    const refreshIfStaleOnResume = () => {
+      if (document.visibilityState !== "visible" || !navigator.onLine) return;
+
+      const locations = stateRef.current.locations;
+      const activeIdx = stateRef.current.activeLocationIndex;
+      const activeWeatherData = stateRef.current.weatherData[activeIdx];
+      const weatherAge = activeWeatherData?.fetchedAt
+        ? Date.now() - activeWeatherData.fetchedAt
+        : Infinity;
+
+      // Always refresh weather on app resume if data is older than 10 minutes (fixes outdated 6D forecasts!)
+      if (locations.length > 0 && weatherAge > 10 * 60 * 1000) {
+        setIsRefreshing(true);
+        loadWeatherBatch(locations, 0, true)
+          .catch(e => console.warn("Resume weather refresh failed:", e))
+          .finally(() => setIsRefreshing(false));
+      }
+
+      if (LocationState.hasLocation) {
+        const age = Date.now() - (LocationState.lastUpdated || 0);
+        if (age > 5 * 60 * 1000) {
+          isLocationPermissionOn().then(isGranted => {
+            if (isGranted) {
+              fetchCurrentLocation(true).catch(e => console.warn("fetchCurrentLocation failed on visibility change:", e));
+            }
+          }).catch(e => console.warn("isLocationPermissionOn check failed on visibility change:", e));
         }
       }
     };
 
-    document.addEventListener("visibilitychange", handleVisibilityChange);
+    document.addEventListener("visibilitychange", refreshIfStaleOnResume);
+    window.addEventListener("focus", refreshIfStaleOnResume);
+    window.addEventListener("pageshow", refreshIfStaleOnResume);
     return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      document.removeEventListener("visibilitychange", refreshIfStaleOnResume);
+      window.removeEventListener("focus", refreshIfStaleOnResume);
+      window.removeEventListener("pageshow", refreshIfStaleOnResume);
     };
   }, []);
 
@@ -2088,8 +2070,8 @@ export default function App() {
           newWeatherData[absoluteIdx] = data as WeatherData;
           // Save to persistent cache
           saveWeatherData(getCityKey(locations[idx]), data as WeatherData);
-          // Check weather alerts with OneSignal on every refresh/fetch
-          checkWeatherAlerts(data as WeatherData, locations[idx].name);
+          // Check weather alerts with OneSignal on every refresh/fetch (respecting user rainThreshold)
+          checkWeatherAlerts(data as WeatherData, locations[idx].name, stateRef.current.settings.rainThreshold);
         });
 
         return {
@@ -2232,24 +2214,26 @@ export default function App() {
     });
   }, [state.locations, state.settings.language]);
 
-  // Fire median_app_loaded and remove inline HTML loading screen when App is ready
+  // Fire median_app_loaded and dismiss splash screen immediately when App is ready
   const hasFiredLoadedEventRef = useRef(false);
   useEffect(() => {
     if (!hasFiredLoadedEventRef.current && (!state.loading || state.locations.length === 0)) {
       hasFiredLoadedEventRef.current = true;
       
-      // Remove loading screen
       const el = document.getElementById('app-loading-screen');
       if (el) {
         el.style.opacity = '0';
-        el.style.transition = 'opacity 0.25s ease-out';
-        setTimeout(() => el.remove(), 250);
-      } else {
-        // Fallback if elements don't exist yet but events must fire
+        el.style.transition = 'opacity 0.15s ease-out';
+        setTimeout(() => el.remove(), 150);
       }
-      
-      // Dispatch Median loaded event
-      console.log('[Median Bridge] App is ready. Dispatching median_app_loaded event.');
+
+      // Immediately dismiss Median.co / GoNative WebView splash screen if bridge is present
+      try {
+        (window as any).median?.screen?.hideSplashScreen?.();
+        (window as any).gonative?.screen?.hideSplashScreen?.();
+      } catch {
+        // ignore if not inside Median WebView
+      }
       window.dispatchEvent(new CustomEvent('median_app_loaded'));
     }
   }, [state.loading, state.locations.length]);

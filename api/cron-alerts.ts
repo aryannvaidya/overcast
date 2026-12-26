@@ -31,7 +31,7 @@ export default async function handler(request: any, response: any) {
     for (const doc of documents) {
       const fields = doc.fields || {};
       const playerId = fields.playerId?.stringValue;
-      const mainPushEnabled = fields.playerId?.stringValue ? true : false;
+      const mainPushEnabled = fields.pushEnabled?.booleanValue !== false;
 
       if (!playerId || !mainPushEnabled) {
         continue;
@@ -39,9 +39,31 @@ export default async function handler(request: any, response: any) {
 
       processedCount++;
 
-      const lat = parseFloat(fields.latitude?.doubleValue || '0');
-      const lon = parseFloat(fields.longitude?.doubleValue || '0');
-      const cityName = fields.cityName?.stringValue || 'your location';
+      // Support BOTH locations array and top-level latitude/longitude fields
+      let lat = parseFloat(fields.latitude?.doubleValue ?? fields.latitude?.integerValue ?? '0');
+      let lon = parseFloat(fields.longitude?.doubleValue ?? fields.longitude?.integerValue ?? '0');
+      let cityName = fields.cityName?.stringValue || 'your location';
+
+      if (lat === 0 && lon === 0) {
+        const locValues = fields.locations?.arrayValue?.values || [];
+        const parsedLocs = locValues
+          .map((v: any) => {
+            const m = v.mapValue?.fields || {};
+            return {
+              name: m.name?.stringValue || 'your location',
+              lat: parseFloat(m.lat?.doubleValue ?? m.lat?.integerValue ?? '0'),
+              lon: parseFloat(m.lon?.doubleValue ?? m.lon?.integerValue ?? '0'),
+              isCurrent: m.isCurrent?.booleanValue || false,
+            };
+          })
+          .filter((l: any) => l.lat !== 0 || l.lon !== 0);
+        const primary = parsedLocs.find((l: any) => l.isCurrent) || parsedLocs[0];
+        if (primary) {
+          lat = primary.lat;
+          lon = primary.lon;
+          cityName = primary.name;
+        }
+      }
 
       if (lat === 0 && lon === 0) {
         continue;
@@ -113,21 +135,22 @@ export default async function handler(request: any, response: any) {
       }
 
       if (alertTitle && alertMsg) {
-        // Send OneSignal Alert immediately!
-        const onesignalUrl = 'https://onesignal.com/api/v1/notifications';
+        // Send OneSignal Alert via v16 notifications API
+        const onesignalUrl = 'https://api.onesignal.com/notifications';
         const onesignalBody = {
           app_id: ONESIGNAL_APP_ID,
+          target_channel: 'push',
           include_subscription_ids: [playerId],
-          include_player_ids: [playerId],
           headings: { en: alertTitle },
           contents: { en: alertMsg }
         };
 
+        const restKey = process.env.ONESIGNAL_REST_KEY || process.env.ONESIGNAL_REST_API_KEY || '';
         const pushResponse = await fetch(onesignalUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Basic ${process.env.ONESIGNAL_REST_API_KEY}`
+            'Authorization': `Key ${restKey}`
           },
           body: JSON.stringify(onesignalBody)
         });
