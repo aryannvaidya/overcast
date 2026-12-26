@@ -1,6 +1,16 @@
 const APP_ID     = process.env.ONESIGNAL_APP_ID;
 const REST_KEY   = process.env.ONESIGNAL_REST_KEY;
-const NOTIF_TYPE = process.argv[2];
+
+// Handle GitHub Actions cron jitter: if the 15:30 UTC night summary triggers a few minutes late,
+// the workflow falls through to "severe", so detect the night window directly here too.
+const RAW_TYPE = process.argv[2] || "severe";
+const nowUtc = new Date();
+const utcHour = nowUtc.getUTCHours();
+const utcMin = nowUtc.getUTCMinutes();
+const isDelayedNightWindow =
+  RAW_TYPE === "severe" &&
+  ((utcHour === 15 && utcMin >= 20) || (utcHour === 16 && utcMin < 15));
+const NOTIF_TYPE = isDelayedNightWindow ? "night" : RAW_TYPE;
 
 const FIREBASE_PROJECT_ID = "nimbus-8e720";
 const FIREBASE_API_KEY    = "AIzaSyDhGKcNiaBmNTO0U6JSBo5mu5n0_vSevPM";
@@ -15,66 +25,98 @@ const osHeaders = {
   "Authorization": `Key ${REST_KEY}`,
 };
 
-async function getSubscribers() {
-  const res = await fetch(
-    `https://onesignal.com/api/v1/players?app_id=${APP_ID}&limit=300`,
-    { headers: osHeaders }
-  );
-  if (!res.ok) {
-    console.error("Failed:", res.status, await res.text());
-    return [];
-  }
-  const data = await res.json();
-  console.log("Total subscribers:", data.players?.length || 0);
-  return data.players || [];
-}
+function parseUserDoc(doc) {
+  const f = doc.fields || {};
+  const playerId = f.playerId?.stringValue || doc.name?.split("/").pop();
+  if (!playerId) return null;
 
-async function getUserFromFirestore(playerId) {
-  const url =
-    `https://firestore.googleapis.com/v1/projects/` +
-    `${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DB_ID}` +
-    `/documents/users/${playerId}?key=${FIREBASE_API_KEY}`;
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data.fields) return null;
-    const f = data.fields;
-    const locationValues = f.locations?.arrayValue?.values || [];
-    const locations = locationValues.map(v => {
+  // Respect explicit opt-out
+  if (f.pushEnabled?.booleanValue === false) return null;
+
+  // Support BOTH `locations` array AND top-level `latitude`/`longitude`/`cityName`
+  const locationValues = f.locations?.arrayValue?.values || [];
+  const locations = locationValues
+    .map(v => {
       const m = v.mapValue?.fields || {};
       return {
         name: m.name?.stringValue || "your area",
-        lat:  parseFloat(m.lat?.doubleValue  || 0),
-        lon:  parseFloat(m.lon?.doubleValue  || 0),
+        lat: parseFloat(m.lat?.doubleValue ?? m.lat?.integerValue ?? 0),
+        lon: parseFloat(m.lon?.doubleValue ?? m.lon?.integerValue ?? 0),
         isCurrent: m.isCurrent?.booleanValue || false,
       };
-    });
-    if (locations.length === 0) return null;
-    const primary = locations.find(l => l.isCurrent) || locations[0];
-    if (!primary.lat || !primary.lon) return null;
-    return {
-      cityName: primary.name,
-      lat:      primary.lat,
-      lon:      primary.lon,
-      alertMorning: f.alertMorningSummaryEnabled?.booleanValue ?? true,
-      alertNight:   f.alertNightSummaryEnabled?.booleanValue   ?? true,
-      alertSevere:  f.alertSevereEnabled?.booleanValue         ?? true,
-    };
-  } catch (e) {
-    console.warn("Firestore error:", e.message);
-    return null;
+    })
+    .filter(l => l.lat !== 0 || l.lon !== 0);
+
+  let primary = locations.find(l => l.isCurrent) || locations[0];
+  if (!primary) {
+    const lat = parseFloat(f.latitude?.doubleValue ?? f.latitude?.integerValue ?? 0);
+    const lon = parseFloat(f.longitude?.doubleValue ?? f.longitude?.integerValue ?? 0);
+    if (lat !== 0 || lon !== 0) {
+      primary = {
+        name: f.cityName?.stringValue || "your area",
+        lat,
+        lon,
+        isCurrent: true,
+      };
+    }
   }
+
+  if (!primary) return null;
+
+  return {
+    playerId,
+    cityName: primary.name,
+    lat: primary.lat,
+    lon: primary.lon,
+    alertMorning: f.alertMorningSummaryEnabled?.booleanValue ?? true,
+    alertNight: f.alertNightSummaryEnabled?.booleanValue ?? true,
+    alertSevere: f.alertSevereEnabled?.booleanValue ?? true,
+    alertRain: f.alertRainEnabled?.booleanValue ?? true,
+    alertSnow: f.alertSnowEnabled?.booleanValue ?? false,
+    alertStorm: f.alertThunderstormEnabled?.booleanValue ?? true,
+    rainThreshold: parseInt(f.rainThreshold?.integerValue || "50", 10),
+    snowThreshold: parseInt(f.snowThreshold?.integerValue || "30", 10),
+  };
+}
+
+async function getAllUsersFromFirestore() {
+  const users = [];
+  let pageToken = "";
+
+  do {
+    const url =
+      `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}` +
+      `/databases/${FIREBASE_DB_ID}/documents/users?pageSize=200&key=${FIREBASE_API_KEY}` +
+      (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "");
+
+    const res = await fetch(url);
+    if (!res.ok) {
+      console.error("Firestore users list failed:", res.status, await res.text());
+      break;
+    }
+
+    const data = await res.json();
+    for (const doc of data.documents || []) {
+      const parsed = parseUserDoc(doc);
+      if (parsed) users.push(parsed);
+    }
+    pageToken = data.nextPageToken || "";
+  } while (pageToken);
+
+  console.log("Total eligible Firestore users:", users.length);
+  return users;
 }
 
 async function getWeather(lat, lon) {
   const url =
     `https://api.open-meteo.com/v1/forecast` +
     `?latitude=${lat}&longitude=${lon}` +
-    `&current=temperature_2m,apparent_temperature,weather_code` +
+    `&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m` +
+    `&hourly=weather_code,precipitation_probability,snowfall` +
     `&daily=temperature_2m_max,temperature_2m_min,weather_code` +
     `&timezone=auto`;
   const res = await fetch(url);
+  if (!res.ok) return null;
   return res.json();
 }
 
@@ -93,94 +135,105 @@ function getCondition(code) {
 }
 
 async function sendToPlayer(playerId, title, body) {
+  // OneSignal v16 modern push targeting with include_subscription_ids + target_channel
   const res = await fetch("https://api.onesignal.com/notifications", {
     method: "POST",
     headers: osHeaders,
     body: JSON.stringify({
-      app_id:             APP_ID,
-      include_player_ids: [playerId],
-      headings:           { en: title },
-      contents:           { en: body },
+      app_id: APP_ID,
+      target_channel: "push",
+      include_subscription_ids: [playerId],
+      headings: { en: title },
+      contents: { en: body },
     }),
   });
   if (!res.ok) {
     console.error("Send failed:", res.status, await res.text());
-    return;
+    return false;
   }
   const result = await res.json();
-  console.log("Sent:", title, "→ recipients:", result.recipients);
+  console.log("Sent:", title, "→ id:", result.id);
+  return true;
 }
 
 async function run() {
-  const subscribers = await getSubscribers();
-  if (subscribers.length === 0) {
-    console.log("No subscribers. Exiting.");
+  if (!APP_ID || !REST_KEY) {
+    console.error("Missing ONESIGNAL_APP_ID or ONESIGNAL_REST_KEY");
+    process.exit(1);
+  }
+
+  const users = await getAllUsersFromFirestore();
+  if (users.length === 0) {
+    console.log("No eligible users. Exiting.");
     return;
   }
 
   let sent = 0;
   let skipped = 0;
 
-  for (const sub of subscribers) {
-    const user = await getUserFromFirestore(sub.id);
-    if (!user) {
+  for (const user of users) {
+    const { playerId, cityName, lat, lon } = user;
+    console.log("Processing:", cityName, playerId);
+
+    const weather = await getWeather(lat, lon);
+    if (!weather?.current || !weather?.daily) {
       skipped++;
       continue;
     }
 
-    const { cityName, lat, lon } = user;
-    console.log("Processing:", cityName);
-
-    const weather      = await getWeather(lat, lon);
     const temp         = Math.round(weather.current.temperature_2m);
     const feels        = Math.round(weather.current.apparent_temperature);
     const code         = weather.current.weather_code;
+    const windSpeed    = weather.current.wind_speed_10m || 0;
     const high         = Math.round(weather.daily.temperature_2m_max[0]);
     const low          = Math.round(weather.daily.temperature_2m_min[0]);
     const tomorrowHigh = Math.round(weather.daily.temperature_2m_max[1]);
     const tomorrowCode = weather.daily.weather_code[1];
 
-    if (NOTIF_TYPE === "morning" && (user.alertMorning ?? true)) {
-      await sendToPlayer(sub.id,
+    const next6Codes = (weather.hourly?.weather_code || []).slice(0, 6);
+    const next6Prob  = (weather.hourly?.precipitation_probability || []).slice(0, 6);
+    const next6Snow  = (weather.hourly?.snowfall || []).slice(0, 6);
+    const maxRainProb = Math.max(...next6Prob, 0);
+    const maxSnow = Math.max(...next6Snow, 0);
+    const hasStormSoon = code >= 95 || next6Codes.some(c => c >= 95);
+
+    if (NOTIF_TYPE === "morning" && user.alertMorning) {
+      const ok = await sendToPlayer(
+        playerId,
         `${temp}° · Good Morning ☀️`,
         `in ${cityName} · feels ${feels}° · H:${high}° L:${low}°`
       );
-      sent++;
-    }
-
-    if (NOTIF_TYPE === "night" && (user.alertNight ?? true)) {
-      await sendToPlayer(sub.id,
+      if (ok) sent++;
+    } else if (NOTIF_TYPE === "night" && user.alertNight) {
+      const ok = await sendToPlayer(
+        playerId,
         `${tomorrowHigh}° high tomorrow 🌙`,
         `in ${cityName} · ${getCondition(tomorrowCode)} overnight`
       );
-      sent++;
-    }
-
-    if (NOTIF_TYPE === "severe" && (user.alertSevere ?? true)) {
-      if (feels >= 42) {
-        await sendToPlayer(sub.id,
-          `🔥 Extreme Heat Alert`,
-          `in ${cityName} · Feels ${feels}°. Stay hydrated.`
-        );
-        sent++;
-      } else if (temp <= 2) {
-        await sendToPlayer(sub.id,
-          `🥶 Extreme Cold Alert`,
-          `in ${cityName} · ${temp}°. Bundle up.`
-        );
-        sent++;
-      } else if (code >= 95) {
-        await sendToPlayer(sub.id,
-          `⛈ Storm Alert`,
-          `in ${cityName} · Thunderstorm active. Stay indoors.`
-        );
-        sent++;
+      if (ok) sent++;
+    } else if (NOTIF_TYPE === "severe") {
+      if (user.alertStorm && hasStormSoon) {
+        if (await sendToPlayer(playerId, `⛈ Storm Alert`, `in ${cityName} · Thunderstorm expected soon. Stay indoors.`)) sent++;
+      } else if (user.alertSevere && (feels >= 42 || temp <= 2 || windSpeed >= 75)) {
+        if (feels >= 42) {
+          if (await sendToPlayer(playerId, `🔥 Extreme Heat Alert`, `in ${cityName} · Feels ${feels}°. Stay hydrated.`)) sent++;
+        } else if (temp <= 2) {
+          if (await sendToPlayer(playerId, `🥶 Extreme Cold Alert`, `in ${cityName} · ${temp}°. Bundle up.`)) sent++;
+        } else {
+          if (await sendToPlayer(playerId, `💨 High Wind Alert`, `in ${cityName} · Winds reaching ${Math.round(windSpeed)} km/h.`)) sent++;
+        }
+      } else if (user.alertSnow && maxSnow > 0 && maxRainProb >= user.snowThreshold) {
+        if (await sendToPlayer(playerId, `❄️ Snow Alert`, `in ${cityName} · Snowfall expected (${maxRainProb}% chance).`)) sent++;
+      } else if (user.alertRain && maxRainProb >= user.rainThreshold) {
+        if (await sendToPlayer(playerId, `🌧 Rain Alert`, `in ${cityName} · ${maxRainProb}% chance of rain in the next few hours.`)) sent++;
       } else {
-        console.log("No severe conditions for:", cityName);
+        skipped++;
       }
+    } else {
+      skipped++;
     }
 
-    await new Promise(r => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 150));
   }
 
   console.log(`Done. Sent: ${sent} Skipped: ${skipped}`);

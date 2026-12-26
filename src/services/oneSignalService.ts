@@ -153,13 +153,14 @@ export const SafeNotif = {
 safeOneSignal(async (OneSignal: any) => {
   await OneSignal.init({
     appId: ONESIGNAL_APP_ID,
+    serviceWorkerPath: "OneSignalSDKWorker.js",
+    serviceWorkerParam: { scope: "/" },
     notifyButton: { enable: false },
     allowLocalhostAsSecureOrigin: true,
   });
 
   console.log("OneSignal initialized");
 
-  // Store subscription state safely
   const isSubscribed = await OneSignal.User?.PushSubscription?.optedIn ?? false;
   console.log("Push subscribed:", isSubscribed);
 
@@ -249,9 +250,16 @@ export const applyNotifToggleStates = () => {
 export const wirePushToggle = async (enabled: boolean, showToast?: (msg: string) => void) => {
   NotifSettings.save("enabled", enabled);
 
+  if (enabled) {
+    await SafeNotif.init();
+  }
+
   safeOneSignal(async (OneSignal: any) => {
     try {
       if (enabled) {
+        if (OneSignal.Notifications?.requestPermission) {
+          await OneSignal.Notifications.requestPermission();
+        }
         if (OneSignal.User?.PushSubscription?.optIn) {
           await OneSignal.User.PushSubscription.optIn();
         } else if (OneSignal.registerForPushNotifications) {
@@ -395,7 +403,20 @@ export const getFirstRainHour = (weatherData: any): number => {
   return rainHour > 0 ? rainHour : 2;
 };
 
-export const checkWeatherAlerts = (weatherData: any, cityName: string) => {
+const ALERT_COOLDOWN_MS = 3 * 60 * 60 * 1000; // 3 hours deduplication per alert type/city
+
+const shouldSendAlert = (alertKey: string): boolean => {
+  try {
+    const lastSent = Number(localStorage.getItem(`alert_sent_${alertKey}`) || '0');
+    if (Date.now() - lastSent < ALERT_COOLDOWN_MS) return false;
+    localStorage.setItem(`alert_sent_${alertKey}`, String(Date.now()));
+    return true;
+  } catch {
+    return true;
+  }
+};
+
+export const checkWeatherAlerts = (weatherData: any, cityName: string, rainThreshold = 70) => {
   if (!NotifSettings.enabled) return;
 
   const precipArray = weatherData.hourly?.precipitationProbability || [];
@@ -403,9 +424,10 @@ export const checkWeatherAlerts = (weatherData: any, cityName: string) => {
 
   const code = weatherData.current?.weatherCode ?? 0;
   const condition = getWeatherInfo(code).label.toLowerCase();
+  const safeCity = (cityName || 'local').toLowerCase().replace(/\s+/g, '_');
 
-  // Rain alert — over 70% probability
-  if (NotifSettings.rainEnabled && precip >= 70) {
+  // Rain alert — respects user's configured threshold
+  if (NotifSettings.rainEnabled && precip >= rainThreshold && shouldSendAlert(`rain_${safeCity}`)) {
     const hours = getFirstRainHour(weatherData);
     sendNotification(
       `🌧 rain coming`,
@@ -417,7 +439,7 @@ export const checkWeatherAlerts = (weatherData: any, cityName: string) => {
   if (NotifSettings.snowEnabled && (
     (code >= 71 && code <= 77) ||
     (code >= 85 && code <= 86)
-  )) {
+  ) && shouldSendAlert(`snow_${safeCity}`)) {
     sendNotification(
       `❄️ snow in ${cityName}`,
       `${condition}\nbundle up`
@@ -427,7 +449,7 @@ export const checkWeatherAlerts = (weatherData: any, cityName: string) => {
   // Thunderstorm alert
   if (NotifSettings.stormEnabled && (
     code === 95 || code === 96 || code === 99
-  )) {
+  ) && shouldSendAlert(`storm_${safeCity}`)) {
     sendNotification(
       `⛈ storm alert`,
       `in ${cityName}\nthunderstorm likely\nstay indoors`
@@ -437,7 +459,7 @@ export const checkWeatherAlerts = (weatherData: any, cityName: string) => {
   // Severe weather alert
   if (NotifSettings.severeEnabled && (
     code >= 95 && precip >= 80
-  )) {
+  ) && shouldSendAlert(`severe_${safeCity}`)) {
     sendNotification(
       `⚠ severe weather`,
       `in ${cityName}\n${condition}\ntake precautions`
@@ -471,12 +493,19 @@ export async function initializeOneSignal(onSubscriptionChange?: (playerId: stri
   return new Promise((resolve) => {
     try {
       safeOneSignal(async (OneSignal: any) => {
-        let playerId = null;
-        if (OneSignal.User?.PushSubscription?.id) {
-          playerId = OneSignal.User.PushSubscription.id;
-        }
+        let playerId = OneSignal.User?.PushSubscription?.id || null;
         if (onSubscriptionChange) {
           onSubscriptionChange(playerId);
+          // Listen for asynchronous subscription ID minting/changes after opt-in
+          try {
+            OneSignal.User?.PushSubscription?.addEventListener?.("change", (event: any) => {
+              const newId = event?.current?.id || OneSignal.User?.PushSubscription?.id || null;
+              const optedIn = event?.current?.optedIn ?? !!newId;
+              onSubscriptionChange(optedIn ? newId : null);
+            });
+          } catch {
+            // ignore if SDK version does not support listener
+          }
         }
         resolve(playerId);
       });
@@ -521,6 +550,7 @@ export async function syncUserSettingsToFirebase(
 
   const fields = [
     'playerId',
+    'pushEnabled',
     'timezone',
     'rainThreshold',
     'snowThreshold',
@@ -533,30 +563,52 @@ export async function syncUserSettingsToFirebase(
     'latitude',
     'longitude',
     'cityName',
-    'countryCode'
+    'countryCode',
+    'updatedAt'
   ];
+
+  const bodyFields: Record<string, any> = {
+    playerId: { stringValue: playerId },
+    pushEnabled: { booleanValue: settings.pushEnabled ?? true },
+    timezone: { stringValue: timezone },
+    rainThreshold: { integerValue: String(settings.rainThreshold ?? 30) },
+    snowThreshold: { integerValue: String(settings.snowThreshold ?? 30) },
+    alertRainEnabled: { booleanValue: settings.alertRain ?? true },
+    alertSnowEnabled: { booleanValue: settings.alertDaily ?? false },
+    alertThunderstormEnabled: { booleanValue: settings.stormThreshold ?? true },
+    alertSevereEnabled: { booleanValue: settings.alertSevere ?? true },
+    alertMorningSummaryEnabled: { booleanValue: settings.alertMorningSummary ?? false },
+    alertNightSummaryEnabled: { booleanValue: settings.alertNightSummary ?? false },
+    latitude: { doubleValue: location ? location.latitude : 0 },
+    longitude: { doubleValue: location ? location.longitude : 0 },
+    cityName: { stringValue: location ? location.name : 'Unknown' },
+    countryCode: { stringValue: location ? (location.country || '') : '' },
+    updatedAt: { integerValue: String(Date.now()) }
+  };
+
+  if (location) {
+    fields.push('locations');
+    bodyFields.locations = {
+      arrayValue: {
+        values: [
+          {
+            mapValue: {
+              fields: {
+                name: { stringValue: location.name || 'Unknown' },
+                lat: { doubleValue: location.latitude },
+                lon: { doubleValue: location.longitude },
+                country: { stringValue: location.country || '' },
+                isCurrent: { booleanValue: !!location.isCurrentLocation }
+              }
+            }
+          }
+        ]
+      }
+    };
+  }
 
   const updateMaskQuery = fields.map(f => `updateMask.fieldPaths=${f}`).join('&');
   const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${databaseId}/documents/users/${playerId}?${updateMaskQuery}&key=${apiKey}`;
-
-  const body = {
-    fields: {
-      playerId: { stringValue: playerId },
-      timezone: { stringValue: timezone },
-      rainThreshold: { integerValue: String(settings.rainThreshold) },
-      snowThreshold: { integerValue: String(settings.snowThreshold) },
-      alertRainEnabled: { booleanValue: settings.alertRain },
-      alertSnowEnabled: { booleanValue: settings.alertDaily },
-      alertThunderstormEnabled: { booleanValue: settings.stormThreshold },
-      alertSevereEnabled: { booleanValue: settings.alertSevere },
-      alertMorningSummaryEnabled: { booleanValue: settings.alertMorningSummary },
-      alertNightSummaryEnabled: { booleanValue: settings.alertNightSummary },
-      latitude: { doubleValue: location ? location.latitude : 0 },
-      longitude: { doubleValue: location ? location.longitude : 0 },
-      cityName: { stringValue: location ? location.name : 'Unknown' },
-      countryCode: { stringValue: location ? (location.country || '') : '' }
-    }
-  };
 
   try {
     const response = await fetch(url, {
@@ -565,14 +617,11 @@ export async function syncUserSettingsToFirebase(
         'Content-Type': 'application/json',
         'Accept': 'application/json'
       },
-      body: JSON.stringify(body)
+      body: JSON.stringify({ fields: bodyFields })
     });
 
-    if (!response.ok) {
-      return false;
-    }
-    return true;
-  } catch (error) {
+    return response.ok;
+  } catch {
     return false;
   }
 }
@@ -649,15 +698,26 @@ export async function syncAllLocationsToFirebase(
     }
   }));
 
+  const primaryLoc = locations.find(l => l.isCurrentLocation) || locations[0];
+
   const fields = [
     'playerId',
+    'pushEnabled',
     'timezone',
     'locations',
+    'latitude',
+    'longitude',
+    'cityName',
+    'countryCode',
+    'rainThreshold',
+    'snowThreshold',
     'alertMorningSummaryEnabled',
     'alertNightSummaryEnabled',
     'alertSevereEnabled',
     'alertRainEnabled',
+    'alertSnowEnabled',
     'alertThunderstormEnabled',
+    'updatedAt'
   ];
 
   const updateMaskQuery = fields.map(f => `updateMask.fieldPaths=${f}`).join('&');
@@ -666,13 +726,22 @@ export async function syncAllLocationsToFirebase(
   const body = {
     fields: {
       playerId: { stringValue: playerId },
+      pushEnabled: { booleanValue: settings.pushEnabled ?? true },
       timezone: { stringValue: timezone },
       locations: { arrayValue: { values: locationValues } },
-      alertMorningSummaryEnabled: { booleanValue: settings.alertMorningSummary ?? true },
-      alertNightSummaryEnabled: { booleanValue: settings.alertNightSummary ?? true },
+      latitude: { doubleValue: primaryLoc.latitude },
+      longitude: { doubleValue: primaryLoc.longitude },
+      cityName: { stringValue: primaryLoc.name || 'Unknown' },
+      countryCode: { stringValue: primaryLoc.country || '' },
+      rainThreshold: { integerValue: String(settings.rainThreshold ?? 30) },
+      snowThreshold: { integerValue: String(settings.snowThreshold ?? 30) },
+      alertMorningSummaryEnabled: { booleanValue: settings.alertMorningSummary ?? false },
+      alertNightSummaryEnabled: { booleanValue: settings.alertNightSummary ?? false },
       alertSevereEnabled: { booleanValue: settings.alertSevere ?? true },
       alertRainEnabled: { booleanValue: settings.alertRain ?? true },
+      alertSnowEnabled: { booleanValue: settings.alertDaily ?? false },
       alertThunderstormEnabled: { booleanValue: settings.stormThreshold ?? true },
+      updatedAt: { integerValue: String(Date.now()) }
     }
   };
 
