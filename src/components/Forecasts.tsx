@@ -122,155 +122,54 @@ export function HourlyForecast({ weather, settings }: ForecastProps) {
 
   const isDetailed = settings.layoutHourlyForecast !== 'compact';
 
-  // --- CUSTOM ULTRA-SENSITIVE horizontal drag-scrolling with buttery momentum ---
+  // Desktop-only mouse drag scrolling (touch uses native hardware-accelerated horizontal scroll)
   const isDragging = React.useRef(false);
   const startX = React.useRef(0);
-  const startY = React.useRef(0);
   const startScrollLeft = React.useRef(0);
-  const velocity = React.useRef(0);
-  const lastTouchTime = React.useRef(0);
-  const lastTouchX = React.useRef(0);
-  const rafInertia = React.useRef<number | null>(null);
-  const isScrollingVertically = React.useRef(false);
-  const hasDeterminedDirection = React.useRef(false);
 
-  // Stop momentum slide immediately
-  const stopMomentum = React.useCallback(() => {
-    if (rafInertia.current) {
-      cancelAnimationFrame(rafInertia.current);
-      rafInertia.current = null;
-    }
-  }, []);
-
-  const startMomentum = React.useCallback((initialVelocity: number) => {
-    stopMomentum();
-
-    let vel = initialVelocity;
-    const friction = 0.95; // Decay factor for friction
-
-    const step = () => {
-      if (!scrollRef.current) return;
-      
-      scrollRef.current.scrollLeft -= vel;
-      vel *= friction;
-
-      if (Math.abs(vel) > 0.3) {
-        rafInertia.current = requestAnimationFrame(step);
-      } else {
-        rafInertia.current = null;
-      }
-    };
-
-    rafInertia.current = requestAnimationFrame(step);
-  }, [stopMomentum]);
-
-  const handleDragStart = React.useCallback((clientX: number, clientY: number) => {
-    stopMomentum();
-
+  const handleMouseDown = React.useCallback((e: React.MouseEvent) => {
+    if (!scrollRef.current) return;
     isDragging.current = true;
-    isScrollingVertically.current = false;
-    hasDeterminedDirection.current = false;
-    startX.current = clientX;
-    startY.current = clientY;
-    startScrollLeft.current = scrollRef.current ? scrollRef.current.scrollLeft : 0;
-    
-    lastTouchTime.current = Date.now();
-    lastTouchX.current = clientX;
-    velocity.current = 0;
-
+    startX.current = e.clientX;
+    startScrollLeft.current = scrollRef.current.scrollLeft;
     if (typeof window !== 'undefined') {
       (window as any).isInteractingWithHourly = true;
     }
-  }, [stopMomentum]);
-
-  const handleDragMove = React.useCallback((clientX: number, clientY: number, preventDefaultFn: () => void) => {
-    if (!isDragging.current || !scrollRef.current) return;
-
-    const currentX = clientX;
-    const currentY = clientY;
-    const currentTime = Date.now();
-    
-    const deltaX = currentX - startX.current;
-    const deltaY = currentY - startY.current;
-
-    // Filter vertical gestures from horizontal swipe
-    if (!hasDeterminedDirection.current) {
-      if (Math.abs(deltaY) > Math.abs(deltaX) && Math.abs(deltaY) > 6) {
-        isScrollingVertically.current = true;
-        isDragging.current = false;
-        hasDeterminedDirection.current = true;
-        return;
-      } else if (Math.abs(deltaX) > 6) {
-        isScrollingVertically.current = false;
-        hasDeterminedDirection.current = true;
-      }
-    }
-
-    if (isScrollingVertically.current) return;
-
-    // Track frame velocity (pixels per millisecond)
-    const dt = currentTime - lastTouchTime.current;
-    if (dt > 0) {
-      const dx = currentX - lastTouchX.current;
-      velocity.current = (dx / dt) * 16; // approx pixels per frame at 60fps
-    }
-
-    lastTouchTime.current = currentTime;
-    lastTouchX.current = currentX;
-
-    // Sensitivity multiplier: increased by 200% means we scroll 3.0x further!
-    const sensitivityMultiplier = 3.0;
-    scrollRef.current.scrollLeft = startScrollLeft.current - deltaX * sensitivityMultiplier;
-
-    // Prevent scrolling parent card or page
-    preventDefaultFn();
   }, []);
 
-  const handleDragEnd = React.useCallback(() => {
+  const handleMouseMove = React.useCallback((e: React.MouseEvent) => {
+    if (!isDragging.current || !scrollRef.current) return;
+    if (e.buttons !== 1) {
+      isDragging.current = false;
+      return;
+    }
+    const deltaX = e.clientX - startX.current;
+    scrollRef.current.scrollLeft = startScrollLeft.current - deltaX;
+  }, []);
+
+  const handleMouseUp = React.useCallback(() => {
     if (!isDragging.current) return;
     isDragging.current = false;
-    
     if (typeof window !== 'undefined') {
       setTimeout(() => {
         (window as any).isInteractingWithHourly = false;
-      }, 200);
+      }, 150);
     }
+  }, []);
 
-    // Butter momentum deceleration
-    if (Math.abs(velocity.current) > 0.5 && !isScrollingVertically.current) {
-      startMomentum(velocity.current * 2.5); // Highly responsive momentum glide
+  const handleTouchStart = React.useCallback(() => {
+    if (typeof window !== 'undefined') {
+      (window as any).isInteractingWithHourly = true;
     }
-  }, [startMomentum]);
-
-  // Touch triggers
-  const handleTouchStart = React.useCallback((e: React.TouchEvent) => {
-    handleDragStart(e.touches[0].clientX, e.touches[0].clientY);
-  }, [handleDragStart]);
-
-  const handleTouchMove = React.useCallback((e: React.TouchEvent) => {
-    handleDragMove(e.touches[0].clientX, e.touches[0].clientY, () => {
-      if (e.cancelable) e.preventDefault();
-    });
-  }, [handleDragMove]);
+  }, []);
 
   const handleTouchEnd = React.useCallback(() => {
-    handleDragEnd();
-  }, [handleDragEnd]);
-
-  // Mouse drag triggers
-  const handleMouseDown = React.useCallback((e: React.MouseEvent) => {
-    handleDragStart(e.clientX, e.clientY);
-  }, [handleDragStart]);
-
-  const handleMouseMove = React.useCallback((e: React.MouseEvent) => {
-    if (e.buttons === 1) {
-      handleDragMove(e.clientX, e.clientY, () => e.preventDefault());
+    if (typeof window !== 'undefined') {
+      setTimeout(() => {
+        (window as any).isInteractingWithHourly = false;
+      }, 150);
     }
-  }, [handleDragMove]);
-
-  const handleMouseUp = React.useCallback(() => {
-    handleDragEnd();
-  }, [handleDragEnd]);
+  }, []);
 
   React.useEffect(() => {
     return () => {
@@ -281,9 +180,8 @@ export function HourlyForecast({ weather, settings }: ForecastProps) {
         (window as any).isScrollingHourly = false;
         (window as any).isInteractingWithHourly = false;
       }
-      stopMomentum();
     };
-  }, [stopMomentum]);
+  }, []);
 
   if (!weather || !weather.hourly || !weather.daily) return null;
 
@@ -313,52 +211,48 @@ export function HourlyForecast({ weather, settings }: ForecastProps) {
     lastScrollPos.current = current;
   };
 
-  // Get the city's current local time robustly using its timezone
-  const hourIndex = getCurrentHourIndex(weather.timezone, weather.hourly.time);
-  
-  const times = weather.hourly.time || [];
-  const temps_2m = weather.hourly.temperature_2m || weather.hourly.temperature || [];
-  const wcodes = weather.hourly.weathercode || weather.hourly.weatherCode || [];
+  const hourlyData = React.useMemo(() => {
+    if (!weather || !weather.hourly || !weather.daily) return [];
+    const hourIndex = getCurrentHourIndex(weather.timezone, weather.hourly.time);
+    const times = weather.hourly.time || [];
+    const temps_2m = weather.hourly.temperature_2m || weather.hourly.temperature || [];
+    const wcodes = weather.hourly.weathercode || weather.hourly.weatherCode || [];
 
-  const rawHourly = times
-    .map((time, i) => {
-      if (!time) return null;
-      const itemTime = parseTimeToAbsoluteDate(time, weather.timezone);
-      
-      // Determine if it's day or night for this specific hour in target timezone
-      const localDateStr = getLocalDateString(itemTime, weather.timezone);
-      const dayIdx = weather.daily.time.indexOf(localDateStr);
-      let isDay = true;
-      
-      if (dayIdx !== -1) {
-        const sunriseStr = weather.daily.sunrise?.[dayIdx];
-        const sunsetStr = weather.daily.sunset?.[dayIdx];
-        
-        if (sunriseStr && sunsetStr) {
-          const sunrise = parseTimeToAbsoluteDate(sunriseStr, weather.timezone);
-          const sunset = parseTimeToAbsoluteDate(sunsetStr, weather.timezone);
-          isDay = itemTime >= sunrise && itemTime < sunset;
+    const rawHourly = times
+      .slice(hourIndex, hourIndex + 24)
+      .map((time, offset) => {
+        const i = hourIndex + offset;
+        if (!time) return null;
+        const itemTime = parseTimeToAbsoluteDate(time, weather.timezone);
+        const localDateStr = getLocalDateString(itemTime, weather.timezone);
+        const dayIdx = weather.daily.time.indexOf(localDateStr);
+        let isDay = true;
+
+        if (dayIdx !== -1) {
+          const sunriseStr = weather.daily.sunrise?.[dayIdx];
+          const sunsetStr = weather.daily.sunset?.[dayIdx];
+          if (sunriseStr && sunsetStr) {
+            const sunrise = parseTimeToAbsoluteDate(sunriseStr, weather.timezone);
+            const sunset = parseTimeToAbsoluteDate(sunsetStr, weather.timezone);
+            isDay = itemTime >= sunrise && itemTime < sunset;
+          }
         }
-      }
 
-      return {
-        type: 'weather' as const,
-        time: itemTime,
-        rawTimeStr: time,
-        temp: temps_2m[i] ?? 0,
-        pop: weather.hourly.precipitationProbability?.[i] ?? 0,
-        weatherCode: wcodes[i] ?? 0,
-        isDay
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null)
-    .slice(hourIndex, hourIndex + 24);
+        return {
+          type: 'weather' as const,
+          time: itemTime,
+          rawTimeStr: time,
+          temp: temps_2m[i] ?? 0,
+          pop: weather.hourly.precipitationProbability?.[i] ?? 0,
+          weatherCode: wcodes[i] ?? 0,
+          isDay,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
 
-  // Inject sunrise and sunset (removed per user request)
-  const hourlyData: any[] = [...rawHourly];
-
-  // Sort strictly chronologically by UNIX timestamps
-  hourlyData.sort((a, b) => a.time.getTime() - b.time.getTime());
+    rawHourly.sort((a, b) => a.time.getTime() - b.time.getTime());
+    return rawHourly;
+  }, [weather]);
 
   const currentInfo = getCurrentWeatherState(weather);
   const themeObj = getWeatherThemeColor(currentInfo.weatherCode, currentInfo.isDay);
@@ -401,7 +295,7 @@ export function HourlyForecast({ weather, settings }: ForecastProps) {
 
     return (
       <div className="flex flex-col px-0 -mx-[1rem] sm:-mx-[1.3125rem] hourly-forecast" data-no-swipe>
-        <div className="w-[calc(100%-2rem)] max-w-[21.875rem] mx-auto bg-app-surface backdrop-blur-[32px] border border-app-border rounded-[2rem] py-[1.25rem] px-[1rem] sm:px-[1.375rem] flex flex-col gap-[1rem] overflow-hidden shadow-2xl relative">
+        <div className="w-[calc(100%-2rem)] max-w-[21.875rem] mx-auto bg-app-surface border border-app-border rounded-[2rem] py-[1.25rem] px-[1rem] sm:px-[1.375rem] flex flex-col gap-[1rem] overflow-hidden shadow-xl relative">
           
           {/* Header row exactly matching other cards */}
           <div className="flex items-center justify-between select-none">
@@ -413,19 +307,19 @@ export function HourlyForecast({ weather, settings }: ForecastProps) {
             </div>
           </div>
 
-          {/* Horizontally Scrollable content with bleed and scroll suppression */}
+          {/* Native hardware-accelerated horizontal scroll (no fighting scroll-smooth or JS touch hijack) */}
           <div 
             ref={scrollRef}
             onScroll={handleScroll}
             onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
             onTouchCancel={handleTouchEnd}
             onMouseDown={handleMouseDown}
             onMouseMove={handleMouseMove}
             onMouseUp={handleMouseUp}
             onMouseLeave={handleMouseUp}
-            className="flex gap-0 overflow-x-auto no-scrollbar pb-1 -mx-6 px-6 snap-x snap-mandatory scroll-smooth will-change-transform relative z-10"
+            style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
+            className="flex gap-0 overflow-x-auto no-scrollbar pb-1 -mx-6 px-6 relative z-10"
             data-no-swipe
           >
             {hourlyData.length > 0 ? (
@@ -560,64 +454,27 @@ export function HourlyForecast({ weather, settings }: ForecastProps) {
         ref={scrollRef}
         onScroll={handleScroll}
         onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
-        className="flex gap-3 overflow-x-auto no-scrollbar pb-4 px-6 snap-x snap-mandatory scroll-smooth will-change-transform"
+        style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
+        className="flex gap-3 overflow-x-auto no-scrollbar pb-4 px-6"
         data-no-swipe
       >
         {hourlyData.length > 0 ? hourlyData.map((item, i) => {
-          if (item.type === 'sunrise' || item.type === 'sunset') {
-            const isSunrise = item.type === 'sunrise';
-            return (
-              <motion.div
-                key={`astro-${i}`}
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: i * 0.03, duration: 0.4 }}
-                className={cn(
-                  "flex flex-col items-center min-w-[64px] h-[130px] py-4 px-1 snap-center gpu",
-                  "rounded-[30px] border border-app-border bg-amber-500/5 backdrop-blur-3xl"
-                )}
-              >
-                <span className="text-[10px] font-medium tracking-tight text-app-text-dim">
-                  {formatLocalTime(item.time, weather.timezone, 'time', settings.timeFormat).replace(/\s*(?:AM|PM|am|pm)/gi, '').trim()}
-                </span>
-                
-                <div className="flex-1 flex items-center justify-center my-0.5">
-                  <WeatherIcon 
-                    name={isSunrise ? "Sunrise" : "Sunset"} 
-                    style={settings.iconStyle} 
-                    className="w-[28px] h-[28px]"
-                    forceColoured={true}
-                    strokeWidth={1.4}
-                  />
-                </div>
-
-                 <span className="text-[9px] font-bold text-app-text uppercase tracking-wider">
-                  {isSunrise ? t('sunrise', settings.language) : t('sunset', settings.language)}
-                </span>
-              </motion.div>
-            );
-          }
-
           const isNow = i === 0 && item.type === 'weather';
           const info = getWeatherInfo(item.weatherCode, item.isDay);
           
           return (
-            <motion.div
+            <div
               key={`weather-${item.rawTimeStr || i}`}
-              initial={{ opacity: 0, scale: 0.9 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ delay: i * 0.03, duration: 0.4 }}
               className={cn(
-                "flex flex-col items-center min-w-[64px] h-[130px] py-4 px-1 transition-all duration-300 snap-center gpu relative overflow-hidden",
-                "rounded-[30px] border border-app-border backdrop-blur-3xl",
-                isNow ? "bg-app-surface border-app-text/20 shadow-lg" : "bg-app-surface"
+                "flex flex-col items-center min-w-[64px] h-[130px] py-4 px-1 relative overflow-hidden shrink-0",
+                "rounded-[30px] border border-app-border",
+                isNow ? "bg-app-surface border-app-text/20 shadow-md" : "bg-app-surface"
               )}
             >
               {isNow && (
@@ -645,7 +502,7 @@ export function HourlyForecast({ weather, settings }: ForecastProps) {
               )}>
                 {formatTemp(item.temp, settings.unitTemp)}°
               </span>
-            </motion.div>
+            </div>
           );
         }) : (
           <div className="w-full py-8 text-center bg-app-surface border border-app-border rounded-[30px] opacity-40">
