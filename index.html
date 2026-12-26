@@ -29,35 +29,33 @@
     <meta name="apple-mobile-web-app-title" content="OVERCAST">
     <meta name="application-name" content="OVERCAST">
     <link rel="manifest" href="/manifest.json">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <!-- Non-blocking font load so Median.co / PWA splash screen dismisses immediately without waiting on external font CDNs -->
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@200;300;400;500;600&display=swap" media="print" onload="this.media='all'">
+    <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@200;300;400;500;600&display=swap"></noscript>
     <title>OVERCAST</title>
-    <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
     <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
+      // Defer OneSignal SDK load until after initial paint so it never blocks WebView splash dismissal
+      window.addEventListener('load', () => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+        s.async = true;
+        s.defer = true;
+        document.head.appendChild(s);
+
+        if ('serviceWorker' in navigator) {
           navigator.serviceWorker.register('/sw.js')
-            .then(reg => console.log('SW registered:', reg))
+            .then(reg => {
+              reg.update().catch(() => {});
+            })
             .catch(err => console.warn('SW failed:', err));
-        });
-      }
+        }
+      });
     </script>
   </head>
   <body>
-
-    <!-- Pre-warm backdrop-filter GPU pipeline to prevent transparent visual flashes on load -->
-    <div id="blur-prewarm" style="
-      position: fixed;
-      top: -9999px;
-      left: -9999px;
-      width: 1px;
-      height: 1px;
-      backdrop-filter: blur(1px);
-      -webkit-backdrop-filter: blur(1px);
-      transform: translateZ(0);
-      pointer-events: none;
-      opacity: 0;
-    " aria-hidden="true"></div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-
